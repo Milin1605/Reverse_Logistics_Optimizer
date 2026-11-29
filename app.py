@@ -1252,12 +1252,14 @@ def page_optimization() -> None:
             st.rerun()
 
 
-def _make_route_map(
-    solution: dict[str, Any],
+def _make_route_layers_map(
+    solution_layers: list[tuple[str, dict[str, Any], bool, bool]],
     selected_route: str,
     selected_slot: str,
     show_markers: bool,
     show_lines: bool,
+    *,
+    show_layer_control: bool = True,
 ) -> folium.Map:
     stores = _stores()
     warehouse = st.session_state.warehouse
@@ -1267,17 +1269,6 @@ def _make_route_map(
     ]
     map_view = folium.Map(location=center, zoom_start=13, control_scale=True, tiles="OpenStreetMap")
     store_lookup = stores.set_index(STORE_ID).to_dict("index")
-    slot_by_route = dict(zip(solution["schedule"]["Route ID"], solution["schedule"]["Time slot"]))
-    routes = solution["routes"]
-    visible_routes = routes if selected_route == "All routes" else [
-        route for route in routes if route["route_id"] == selected_route
-    ]
-    if selected_slot != "All slots":
-        visible_routes = [
-            route
-            for route in visible_routes
-            if str(slot_by_route[route["route_id"]]) == selected_slot
-        ]
     if show_markers:
         folium.Marker(
             center,
@@ -1301,43 +1292,94 @@ def _make_route_map(
                     f"<br>Priority: {format_ratio(record.get('Collection priority score', 0))}"
                 ),
             ).add_to(map_view)
-    route_order = {route["route_id"]: index for index, route in enumerate(routes)}
-    for route in visible_routes:
-        route_id = route["route_id"]
-        color = route_color(route_order[route_id])
-        latlon = [center]
-        for stop_number, store_id in enumerate(route["sequence"][1:-1], start=1):
-            record = store_lookup[store_id]
-            point = [float(record[LATITUDE]), float(record[LONGITUDE])]
-            latlon.append(point)
-            if show_markers:
-                folium.Marker(
-                    point,
-                    tooltip=f"{route_id} · Stop {stop_number} · {store_id}",
-                    popup=(
-                        f"<b>{store_id}</b><br>Inventory: {record[DEMAND]} crates"
-                        f"<br>Collection quantity: {record[DEMAND]} crates"
-                        f"<br>Priority: {format_ratio(record.get('Collection priority score', 0))}"
-                        f"<br>Vehicle 1<br>Route {route_id}<br>Time slot {slot_by_route[route_id]}"
-                    ),
-                    icon=folium.DivIcon(
-                        html=(
-                            f'<div style="background:{color};color:white;border-radius:50%;'
-                            f'width:24px;height:24px;text-align:center;line-height:24px;'
-                            f'font-weight:bold;border:2px solid white">{stop_number}</div>'
-                        )
-                    ),
-                ).add_to(map_view)
-        latlon.append(center)
-        if show_lines:
-            folium.PolyLine(
-                latlon,
-                color=color,
-                weight=4,
-                opacity=0.8,
-                tooltip=f"{route_id} · Slot {slot_by_route[route_id]} · straight-line connections",
+    for layer_name, solution, show_by_default, dashed_lines in solution_layers:
+        route_layer: folium.Map | folium.FeatureGroup
+        if show_layer_control:
+            route_layer = folium.FeatureGroup(
+                name=layer_name,
+                show=show_by_default,
+                overlay=True,
+                control=True,
             ).add_to(map_view)
+        else:
+            route_layer = map_view
+
+        slot_by_route = dict(zip(
+            solution["schedule"]["Route ID"],
+            solution["schedule"]["Time slot"],
+        ))
+        routes = solution["routes"]
+        visible_routes = routes if selected_route == "All routes" else [
+            route for route in routes if route["route_id"] == selected_route
+        ]
+        if selected_slot != "All slots":
+            visible_routes = [
+                route
+                for route in visible_routes
+                if str(slot_by_route.get(route["route_id"])) == selected_slot
+            ]
+
+        route_order = {route["route_id"]: index for index, route in enumerate(routes)}
+        for route in visible_routes:
+            route_id = route["route_id"]
+            color = route_color(route_order[route_id])
+            route_slot = slot_by_route.get(route_id)
+            slot_label = "Unscheduled" if pd.isna(route_slot) else str(route_slot)
+            latlon = [center]
+            for stop_number, store_id in enumerate(route["sequence"][1:-1], start=1):
+                record = store_lookup[store_id]
+                point = [float(record[LATITUDE]), float(record[LONGITUDE])]
+                latlon.append(point)
+                if show_markers:
+                    folium.Marker(
+                        point,
+                        tooltip=f"{route_id} · Stop {stop_number} · {store_id}",
+                        popup=(
+                            f"<b>{store_id}</b><br>Inventory: {record[DEMAND]} crates"
+                            f"<br>Collection quantity: {record[DEMAND]} crates"
+                            f"<br>Priority: {format_ratio(record.get('Collection priority score', 0))}"
+                            f"<br>Vehicle 1<br>Route {route_id}<br>Time slot {slot_label}"
+                            f"<br>Plan: {layer_name}"
+                        ),
+                        icon=folium.DivIcon(
+                            html=(
+                                f'<div style="background:{color};color:white;border-radius:50%;'
+                                f'width:24px;height:24px;text-align:center;line-height:24px;'
+                                f'font-weight:bold;border:2px solid white">{stop_number}</div>'
+                            )
+                        ),
+                    ).add_to(route_layer)
+            latlon.append(center)
+            if show_lines:
+                folium.PolyLine(
+                    latlon,
+                    color=color,
+                    weight=4,
+                    opacity=0.8,
+                    dash_array="8, 6" if dashed_lines else None,
+                    tooltip=f"{layer_name} · {route_id} · Slot {slot_label} · straight-line connections",
+                ).add_to(route_layer)
+
+    if show_layer_control:
+        folium.LayerControl(collapsed=False).add_to(map_view)
     return map_view
+
+
+def _make_route_map(
+    solution: dict[str, Any],
+    selected_route: str,
+    selected_slot: str,
+    show_markers: bool,
+    show_lines: bool,
+) -> folium.Map:
+    return _make_route_layers_map(
+        [("Route plan", solution, True, False)],
+        selected_route,
+        selected_slot,
+        show_markers,
+        show_lines,
+        show_layer_control=False,
+    )
 
 
 def page_route_explorer() -> None:
@@ -2141,6 +2183,21 @@ def page_collection_plan_and_insights() -> None:
 
     initial = st.session_state.greedy_solution
     optimized = st.session_state.optimized_solution
+    route_solutions: list[tuple[str, dict[str, Any], bool, bool]] = []
+    if initial is not None and initial["routes"]:
+        route_solutions.append(
+            (
+                "Initial Greedy · dashed",
+                initial,
+                optimized is None or not optimized["routes"],
+                True,
+            )
+        )
+    if optimized is not None and optimized["routes"]:
+        route_solutions.append(
+            ("Optimized Local Search · solid", optimized, True, False)
+        )
+
     if optimized is not None:
         solution = optimized
         solution_kind = "Optimized local search"
@@ -2192,14 +2249,23 @@ def page_collection_plan_and_insights() -> None:
 
     _section_header("Geographic route map")
     st.caption("Straight-line segments use the project's geodesic distance matrix; actual road paths may differ.")
-    if not solution["routes"]:
+    st.caption(
+        "Use the map layer control to compare Initial Greedy (dashed) and "
+        "Optimized Local Search (solid) routes."
+    )
+    if not route_solutions:
         st.info("No routes are available in the current result.")
         map_col = None
         route_col = None
     else:
         map_col, route_col = st.columns([3, 1])
-    route_names = ["All routes"] + [route["route_id"] for route in solution["routes"]]
-    if solution["routes"]:
+    route_ids = list(dict.fromkeys(
+        route["route_id"]
+        for _, route_solution, _, _ in route_solutions
+        for route in route_solution["routes"]
+    ))
+    route_names = ["All routes", *route_ids]
+    if route_solutions:
         selected_route = "All routes"
         show_markers = True
         show_lines = True
@@ -2208,26 +2274,32 @@ def page_collection_plan_and_insights() -> None:
             selected_slot = "All slots"
             show_markers = st.toggle("Show store markers", value=True, key="collection_show_markers")
             show_lines = st.toggle("Show route lines", value=True, key="collection_show_lines")
-            st.markdown("**Plan sequence**")
-            visible_routes = (
-                solution["routes"]
-                if selected_route == "All routes"
-                else [route for route in solution["routes"] if route["route_id"] == selected_route]
-            )
-            for route in visible_routes:
-                st.markdown(
-                    f"- **{route['route_id']}**: "
-                    + " → ".join(route["sequence"])
-                    + f" · {format_count(route['total_crates_collected'], 'crates')}"
+            st.markdown("**Plan sequences**")
+            for layer_name, route_solution, _, _ in route_solutions:
+                st.markdown(f"_{layer_name}_")
+                visible_routes = (
+                    route_solution["routes"]
+                    if selected_route == "All routes"
+                    else [
+                        route
+                        for route in route_solution["routes"]
+                        if route["route_id"] == selected_route
+                    ]
                 )
+                for route in visible_routes:
+                    st.markdown(
+                        f"- **{route['route_id']}**: "
+                        + " → ".join(route["sequence"])
+                        + f" · {format_count(route['total_crates_collected'], 'crates')}"
+                    )
         with map_col:
             if not {LATITUDE, LONGITUDE}.issubset(_stores().columns):
                 st.warning("Coordinates are unavailable; geographic mapping cannot be displayed.")
             elif _stores()[[LATITUDE, LONGITUDE]].isna().any().any():
                 st.warning("Some coordinates are missing; fix them before displaying the map.")
             else:
-                map_view = _make_route_map(
-                    solution,
+                map_view = _make_route_layers_map(
+                    route_solutions,
                     selected_route,
                     selected_slot,
                     show_markers,

@@ -130,6 +130,7 @@ streamlit run app.py
 
 The app loads its bundled sample data automatically. No preparatory script, notebook, or VS Code extension is needed.
 The sidebar includes a light/dark appearance switch; light mode is the default.
+The Collection Plan map provides separate, switchable layers for Initial Greedy and Optimized Local Search routes.
 
 ## Testing
 
